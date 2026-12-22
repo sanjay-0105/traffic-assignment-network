@@ -17,9 +17,11 @@ OFFSET, TRIM_NODE, TRIM_ZONE = 14, 22, 34
 with st.sidebar:
     st.header("Controls")
     mode = st.radio("Mode", ["Network only", "Shortest path", "K shortest paths", "All-or-nothing assignment",
-                                "Multipath assignment (inverse proportion)"])
+                                "Multipath assignment (inverse proportion)",
+                                "Capacity-restrained incremental assignment"])
     o, d, k = 1, 3, 3
-    ASSIGN = mode in ("All-or-nothing assignment", "Multipath assignment (inverse proportion)")
+    INCR = mode.startswith("Capacity-restrained")
+    ASSIGN = mode in ("All-or-nothing assignment", "Multipath assignment (inverse proportion)") or INCR
     if mode in ("Shortest path", "K shortest paths"):
         o = st.selectbox("Origin zone", nw.ZONES, index=0)
         d = st.selectbox("Destination zone", nw.ZONES, index=2)
@@ -31,6 +33,8 @@ with st.sidebar:
             sel_pairs = st.multiselect("Pairs", opts, default=["1→5", "2→5"])
         if mode.startswith("Multipath"):
             k = st.slider("Routes per OD pair (K)", 2, 5, 3)
+        if INCR:
+            inc_pct = st.selectbox("Increment size", [50, 25, 20, 10], format_func=lambda x: f"{x}% ({100 // x} increments)")
     if mode == "K shortest paths":
         k = st.slider("K", 2, 6, 3)
     show_cost = st.checkbox("Show link costs", True)
@@ -47,7 +51,7 @@ if mode in ("Shortest path", "K shortest paths"):
         paths = nw.k_shortest_paths(G, o, d, k) if mode == "K shortest paths" \
             else [nw.shortest_path(G, o, d)]
 
-flows, aon_rows = {}, []
+flows, aon_rows, final_cost = {}, [], {}
 if ASSIGN:
     st.subheader("OD matrix (editable)")
     if "od" not in st.session_state:
@@ -66,7 +70,9 @@ if ASSIGN:
     if scope == "Selected pairs only":
         chosen = {tuple(map(int, s.split("→"))) for s in sel_pairs}
         pairs = [p for p in pairs if (p[0], p[1]) in chosen]
-    if mode.startswith("Multipath"):
+    if INCR:
+        flows, aon_rows, final_cost = nw.incremental(G, pairs, [inc_pct / 100] * (100 // inc_pct))
+    elif mode.startswith("Multipath"):
         flows, aon_rows = nw.multipath(G, pairs, k)
     else:
         flows, aon_rows = nw.all_or_nothing(G, pairs)
@@ -110,7 +116,7 @@ for e in EDGES:
         f = 0.3  # label position along the link
         lx.append(sx + (ex - sx) * f + nx_ * 13)
         ly.append(sy + (ey - sy) * f + ny_ * 13)
-        ltxt.append(str(e["cost"]))
+        ltxt.append(f"{final_cost[(u, v)]:.1f}" if INCR and final_cost else str(e["cost"]))
         lcol.append(col if r is not None else "#444")
 
 if show_cost:
@@ -169,9 +175,14 @@ if ASSIGN:
     if not aon_rows:
         st.info("No OD pairs with positive demand are selected.")
     else:
-        st.subheader("All-or-nothing assignment (shortest path, free-flow costs)" if not mode.startswith("Multipath")
+        st.subheader(f"Capacity-restrained incremental assignment: {100 // inc_pct} × {inc_pct}%, t = t_f[1 + 0.10 (v/c)³]"
+                     if INCR else "All-or-nothing assignment (shortest path, free-flow costs)"
+                     if not mode.startswith("Multipath")
                      else f"Multipath assignment: {k} shortest routes, p(r) = (1/t_r) / Σ(1/t_x)")
-        if mode.startswith("Multipath"):
+        if INCR:
+            tot = sum(q * final_cost[e_] for e_, q in flows.items())
+            dem = sum(r["Flow"] for r in aon_rows)
+        elif mode.startswith("Multipath"):
             tot = sum(r["Flow"] * r["Cost"] for r in aon_rows)
             dem = sum(r["Flow"] for r in aon_rows)
         else:
@@ -179,11 +190,12 @@ if ASSIGN:
             dem = sum(r["Demand"] for r in aon_rows)
         m1, m2, m3 = st.columns(3)
         m1.metric("Total demand", f"{dem:,.0f}")
-        m2.metric("Total travel cost (veh·cost)", f"{tot:,.0f}")
+        m2.metric("Total travel cost (Σ v·t)" if INCR else "Total travel cost (veh·cost)", f"{tot:,.0f}")
         over = [(u, v) for (u, v), q in flows.items() if q > G[u][v]["cap"]]
         m3.metric("Links over capacity", len(over))
         st.dataframe(pd.DataFrame(aon_rows), hide_index=True, use_container_width=True)
         ft = pd.DataFrame([dict(From=u, To=v, Flow=round(q, 1), Capacity=G[u][v]["cap"],
+                                **({"Final time": round(final_cost[(u, v)], 2)} if INCR else {}),
                                 **{"V/C": round(q / G[u][v]["cap"], 2)},
                                 Status="OVER" if q > G[u][v]["cap"] else "ok")
                            for (u, v), q in sorted(flows.items())])
@@ -192,5 +204,5 @@ if ASSIGN:
 with st.expander("Link table (costs and capacities)"):
     st.dataframe(pd.DataFrame(EDGES).rename(columns={"u": "From", "v": "To", "cost": "Cost", "cap": "Capacity"})
                  [["From", "To", "Cost", "Capacity"]], hide_index=True)
-st.caption("Cost labels sit beside each directed link; green labels are link capacities (applied to both directions). "
+st.caption("Cost labels sit beside each directed link (in incremental mode they show the final congested time); green labels are link capacities (applied to both directions). "
            "Link 11→8 is one-way. Other zones are not allowed as through-nodes.")

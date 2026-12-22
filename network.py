@@ -125,3 +125,35 @@ def multipath(G, od_pairs, k=3):
             rows.append(dict(O=o, D=d, Route=i, Path=" \u2192 ".join(map(str, p)), Cost=c,
                              Share=round(frac, 4), Demand=q, Flow=round(q * frac, 1)))
     return flows, rows
+
+
+def bpr_cost(tf, v, c):
+    """Link performance function: t = tf * [1 + 0.10 (v/c)^3]."""
+    return tf * (1 + 0.10 * (v / c) ** 3)
+
+
+def incremental(G, od_pairs, fractions):
+    """Capacity-restrained incremental assignment.
+    Each increment loads `fraction` of every OD demand on the current shortest path (costs from
+    the BPR function at the flows loaded so far); costs are updated after each increment.
+    Returns (flows, rows, final_costs {(u,v): t})."""
+    flows, rows = {}, []
+    for step, frac in enumerate(fractions, 1):
+        H = G.copy()
+        for u, v, dat in H.edges(data=True):
+            dat["cost"] = bpr_cost(G[u][v]["cost"], flows.get((u, v), 0.0), dat["cap"])
+        step_load = {}
+        for o, d, q in od_pairs:
+            if q <= 0 or o == d:
+                continue
+            p, c = shortest_path(H, o, d)
+            load = q * frac
+            for a, b in zip(p, p[1:]):
+                step_load[(a, b)] = step_load.get((a, b), 0) + load
+            rows.append(dict(Step=step, O=o, D=d, Path=" \u2192 ".join(map(str, p)),
+                             Cost=round(c, 2), Flow=round(load, 1)))
+        for k_, q_ in step_load.items():
+            flows[k_] = flows.get(k_, 0) + q_
+    final = {(u, v): bpr_cost(G[u][v]["cost"], flows.get((u, v), 0.0), G[u][v]["cap"])
+             for u, v in G.edges}
+    return flows, rows, final
