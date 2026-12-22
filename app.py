@@ -35,6 +35,9 @@ with st.sidebar:
             k = st.slider("Routes per OD pair (K)", 2, 5, 3)
         if INCR:
             inc_pct = st.selectbox("Increment size", [50, 25, 20, 10], format_func=lambda x: f"{x}% ({100 // x} increments)")
+            st.markdown("**Highlight a route on the map**")
+            hl_od = st.selectbox("OD pair", ["None"] + [f"{i}→{j}" for i in nw.ZONES for j in nw.ZONES if i != j], index=0)
+            hl_step = st.selectbox("Increment", list(range(1, 100 // inc_pct + 1)))
     if mode == "K shortest paths":
         k = st.slider("K", 2, 6, 3)
     show_cost = st.checkbox("Show link costs", True)
@@ -51,7 +54,7 @@ if mode in ("Shortest path", "K shortest paths"):
         paths = nw.k_shortest_paths(G, o, d, k) if mode == "K shortest paths" \
             else [nw.shortest_path(G, o, d)]
 
-flows, aon_rows, final_cost = {}, [], {}
+flows, aon_rows, final_cost, step_costs = {}, [], {}, []
 if ASSIGN:
     st.subheader("OD matrix (editable)")
     if "od" not in st.session_state:
@@ -71,11 +74,19 @@ if ASSIGN:
         chosen = {tuple(map(int, s.split("→"))) for s in sel_pairs}
         pairs = [p for p in pairs if (p[0], p[1]) in chosen]
     if INCR:
-        flows, aon_rows, final_cost = nw.incremental(G, pairs, [inc_pct / 100] * (100 // inc_pct))
+        flows, aon_rows, final_cost, step_costs = nw.incremental(G, pairs, [inc_pct / 100] * (100 // inc_pct))
     elif mode.startswith("Multipath"):
         flows, aon_rows = nw.multipath(G, pairs, k)
     else:
         flows, aon_rows = nw.all_or_nothing(G, pairs)
+
+hl_edges = set()
+if INCR and hl_od != "None":
+    ho, hd = map(int, hl_od.split("→"))
+    hp = [r["Path"] for r in aon_rows if r["Step"] == hl_step and r["O"] == ho and r["D"] == hd]
+    if hp:
+        nodes = [int(x) for x in hp[0].split(" → ")]
+        hl_edges = set(zip(nodes, nodes[1:]))
 
 edge_rank = {}  # (u,v) -> best path index using it
 for i, (p, _) in enumerate(paths):
@@ -109,6 +120,8 @@ for e in EDGES:
         w = 2 + min(vc, 2) * 2
         fx.append(sx + (ex - sx) * 0.72 + nx_ * 13); fy.append(sy + (ey - sy) * 0.72 + ny_ * 13)
         ftxt.append(f"<b>{q:.0f}</b>"); fcol.append(col)
+    if (u, v) in hl_edges:
+        col, w = "#1f3fff", 6
     anns.append(dict(x=ex, y=ey, ax=sx, ay=sy, xref="x", yref="y", axref="x", ayref="y",
                      showarrow=True, arrowhead=2, arrowsize=1.1, arrowwidth=w,
                      arrowcolor=col, text=""))
@@ -155,6 +168,10 @@ if ASSIGN:
     for name, c in [("Flow ≤ 80% of capacity", "#1b9e77"), ("80–100%", "#ff9f1c"), ("Over capacity", "#d62728")]:
         fig.add_trace(go.Scatter(x=[None], y=[None], mode="lines", line=dict(color=c, width=4), name=name))
 
+if hl_edges:
+    fig.add_trace(go.Scatter(x=[None], y=[None], mode="lines", line=dict(color="#1f3fff", width=5),
+                             name=f"Route {hl_od}, increment {hl_step}"))
+
 fig.update_layout(annotations=anns, height=820, margin=dict(l=10, r=10, t=10, b=10),
                   plot_bgcolor="white", legend=dict(orientation="h", y=1.02),
                   xaxis=dict(visible=False, range=[150, 1000]),
@@ -200,6 +217,29 @@ if ASSIGN:
                                 Status="OVER" if q > G[u][v]["cap"] else "ok")
                            for (u, v), q in sorted(flows.items())])
         st.dataframe(ft, hide_index=True, use_container_width=True)
+
+if INCR and aon_rows:
+    st.subheader("How shortest paths change between increments")
+    st.caption("After each increment every link time is recomputed from the flow loaded so far, and each OD pair is "
+               "re-assigned to its current shortest path.")
+    df = pd.DataFrame(aon_rows)
+    wide = df.pivot_table(index=["O", "D"], columns="Step", values="Path", aggfunc="first")
+    wide.columns = [f"Path @ increment {c}" for c in wide.columns]
+    wide["Route changed?"] = wide.apply(lambda r: "YES" if r.nunique() > 1 else "no", axis=1)
+    wide = wide.reset_index()
+    st.dataframe(wide.style.apply(lambda r: ["background-color: #fff3cd" if r["Route changed?"] == "YES" else ""] * len(r), axis=1),
+                 hide_index=True, use_container_width=True)
+    st.markdown("**Flow assigned to each route (per OD pair)**")
+    rt = df.groupby(["O", "D", "Path"], sort=False).agg(Flow=("Flow", "sum"),
+                                                         Increments=("Step", lambda s: ", ".join(map(str, s)))).reset_index()
+    rt["Share of OD demand"] = (rt["Flow"] / rt.groupby(["O", "D"])["Flow"].transform("sum")).round(3)
+    st.dataframe(rt, hide_index=True, use_container_width=True)
+    with st.expander("Link travel times used in each increment"):
+        tt = pd.DataFrame({f"Increment {i}": {f"{u}→{v}": round(c, 2) for (u, v), c in sc.items()}
+                           for i, sc in enumerate(step_costs, 1)})
+        tt.insert(0, "Free-flow", {f"{u}→{v}": c for (u, v), c in ((e_, G[e_[0]][e_[1]]["cost"]) for e_ in G.edges)})
+        tt["Final"] = {f"{u}→{v}": round(c, 2) for (u, v), c in final_cost.items()}
+        st.dataframe(tt, use_container_width=True)
 
 with st.expander("Link table (costs and capacities)"):
     st.dataframe(pd.DataFrame(EDGES).rename(columns={"u": "From", "v": "To", "cost": "Cost", "cap": "Capacity"})

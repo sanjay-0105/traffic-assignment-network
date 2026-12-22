@@ -136,12 +136,13 @@ def incremental(G, od_pairs, fractions):
     """Capacity-restrained incremental assignment.
     Each increment loads `fraction` of every OD demand on the current shortest path (costs from
     the BPR function at the flows loaded so far); costs are updated after each increment.
-    Returns (flows, rows, final_costs {(u,v): t})."""
-    flows, rows = {}, []
+    Returns (flows, rows, final_costs {(u,v): t}, step_costs [ {(u,v): t used in that increment} ])."""
+    flows, rows, step_costs = {}, [], []
     for step, frac in enumerate(fractions, 1):
         H = G.copy()
         for u, v, dat in H.edges(data=True):
             dat["cost"] = bpr_cost(G[u][v]["cost"], flows.get((u, v), 0.0), dat["cap"])
+        step_costs.append({(u, v): dat["cost"] for u, v, dat in H.edges(data=True)})
         step_load = {}
         for o, d, q in od_pairs:
             if q <= 0 or o == d:
@@ -156,4 +157,4 @@ def incremental(G, od_pairs, fractions):
             flows[k_] = flows.get(k_, 0) + q_
     final = {(u, v): bpr_cost(G[u][v]["cost"], flows.get((u, v), 0.0), G[u][v]["cap"])
              for u, v in G.edges}
-    return flows, rows, final
+    return flows, rows, final, step_costs
