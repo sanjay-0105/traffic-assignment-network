@@ -74,3 +74,35 @@ def k_shortest_paths(G, o, d, k=3):
 
 def path_cost(G, p):
     return sum(G[a][b]["cost"] for a, b in zip(p, p[1:]))
+
+
+# Default OD demand matrix (rows = origin, columns = destination), from the handwritten table
+DEFAULT_OD = {
+    1: {2: 600, 3: 700, 4: 500, 5: 300},
+    2: {1: 500, 3: 400, 4: 100, 5: 600},
+    3: {1: 100, 2: 100, 4: 50, 5: 200},
+    4: {1: 200, 2: 50, 3: 100, 5: 100},
+    5: {1: 50, 2: 50, 3: 100, 4: 200},
+}
+
+
+def default_od_frame():
+    import pandas as pd
+    df = pd.DataFrame(0.0, index=[str(z) for z in ZONES], columns=[str(z) for z in ZONES])
+    for o, row in DEFAULT_OD.items():
+        for d, q in row.items():
+            df.loc[str(o), str(d)] = q
+    return df
+
+
+def all_or_nothing(G, od_pairs):
+    """od_pairs: list of (o, d, demand). Returns (flows {(u,v): q}, rows for a path table)."""
+    flows, rows = {}, []
+    for o, d, q in od_pairs:
+        if q <= 0 or o == d:
+            continue
+        p, c = shortest_path(G, o, d)
+        for a, b in zip(p, p[1:]):
+            flows[(a, b)] = flows.get((a, b), 0) + q
+        rows.append(dict(O=o, D=d, Demand=q, Path=" \u2192 ".join(map(str, p)), Cost=c))
+    return flows, rows
