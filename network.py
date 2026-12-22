@@ -106,3 +106,22 @@ def all_or_nothing(G, od_pairs):
             flows[(a, b)] = flows.get((a, b), 0) + q
         rows.append(dict(O=o, D=d, Demand=q, Path=" \u2192 ".join(map(str, p)), Cost=c))
     return flows, rows
+
+
+def multipath(G, od_pairs, k=3):
+    """Inverse-proportion multipath: p(r) = (1/t_r) / sum_x (1/t_x) over the K shortest paths.
+    Returns (flows {(u,v): q}, rows: one per OD path)."""
+    flows, rows = {}, []
+    for o, d, q in od_pairs:
+        if q <= 0 or o == d:
+            continue
+        paths = k_shortest_paths(G, o, d, k)
+        inv = [1.0 / c for _, c in paths]
+        tot = sum(inv)
+        for i, ((p, c), w) in enumerate(zip(paths, inv), 1):
+            frac = w / tot
+            for a, b in zip(p, p[1:]):
+                flows[(a, b)] = flows.get((a, b), 0) + q * frac
+            rows.append(dict(O=o, D=d, Route=i, Path=" \u2192 ".join(map(str, p)), Cost=c,
+                             Share=round(frac, 4), Demand=q, Flow=round(q * frac, 1)))
+    return flows, rows

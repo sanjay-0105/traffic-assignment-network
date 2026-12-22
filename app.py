@@ -16,17 +16,21 @@ OFFSET, TRIM_NODE, TRIM_ZONE = 14, 22, 34
 # ---------------- sidebar ----------------
 with st.sidebar:
     st.header("Controls")
-    mode = st.radio("Mode", ["Network only", "Shortest path", "K shortest paths", "All-or-nothing assignment"])
+    mode = st.radio("Mode", ["Network only", "Shortest path", "K shortest paths", "All-or-nothing assignment",
+                                "Multipath assignment (inverse proportion)"])
     o, d, k = 1, 3, 3
+    ASSIGN = mode in ("All-or-nothing assignment", "Multipath assignment (inverse proportion)")
     if mode in ("Shortest path", "K shortest paths"):
         o = st.selectbox("Origin zone", nw.ZONES, index=0)
         d = st.selectbox("Destination zone", nw.ZONES, index=2)
-    if mode == "All-or-nothing assignment":
+    if ASSIGN:
         scope = st.radio("OD pairs to assign", ["All pairs (5 × 5)", "Selected pairs only"])
         sel_pairs = []
         if scope == "Selected pairs only":
             opts = [f"{i}→{j}" for i in nw.ZONES for j in nw.ZONES if i != j]
             sel_pairs = st.multiselect("Pairs", opts, default=["1→5", "2→5"])
+        if mode.startswith("Multipath"):
+            k = st.slider("Routes per OD pair (K)", 2, 5, 3)
     if mode == "K shortest paths":
         k = st.slider("K", 2, 6, 3)
     show_cost = st.checkbox("Show link costs", True)
@@ -42,7 +46,7 @@ if mode in ("Shortest path", "K shortest paths"):
             else [nw.shortest_path(G, o, d)]
 
 flows, aon_rows = {}, []
-if mode == "All-or-nothing assignment":
+if ASSIGN:
     st.subheader("OD matrix (editable)")
     if "od" not in st.session_state:
         st.session_state.od = nw.default_od_frame()
@@ -60,7 +64,10 @@ if mode == "All-or-nothing assignment":
     if scope == "Selected pairs only":
         chosen = {tuple(map(int, s.split("→"))) for s in sel_pairs}
         pairs = [p for p in pairs if (p[0], p[1]) in chosen]
-    flows, aon_rows = nw.all_or_nothing(G, pairs)
+    if mode.startswith("Multipath"):
+        flows, aon_rows = nw.multipath(G, pairs, k)
+    else:
+        flows, aon_rows = nw.all_or_nothing(G, pairs)
 
 edge_rank = {}  # (u,v) -> best path index using it
 for i, (p, _) in enumerate(paths):
@@ -87,12 +94,12 @@ for e in EDGES:
     col = PATH_COLORS[r % len(PATH_COLORS)] if r is not None else "#9aa0a6"
     w = 3.5 if r is not None else 1.3
     q = flows.get((u, v), 0)
-    if mode == "All-or-nothing assignment" and q > 0:
+    if ASSIGN and q > 0:
         vc = q / e["cap"]
         col = "#d62728" if vc > 1 else "#ff9f1c" if vc > 0.8 else "#1b9e77"
         w = 2 + min(vc, 2) * 2
         lx.append(sx + (ex - sx) * 0.72 + nx_ * 13); ly.append(sy + (ey - sy) * 0.72 + ny_ * 13)
-        ltxt.append(f"<b>{q:g}</b>"); lcol.append(col)
+        ltxt.append(f"<b>{q:.0f}</b>"); lcol.append(col)
     anns.append(dict(x=ex, y=ey, ax=sx, ay=sy, xref="x", yref="y", axref="x", ayref="y",
                      showarrow=True, arrowhead=2, arrowsize=1.1, arrowwidth=w,
                      arrowcolor=col, text=""))
@@ -131,7 +138,7 @@ for i, (p, c) in enumerate(paths):
                              line=dict(color=PATH_COLORS[i % len(PATH_COLORS)], width=4),
                              name=f"Path {i+1} (cost {c})"))
 
-if mode == "All-or-nothing assignment":
+if ASSIGN:
     for name, c in [("Flow ≤ 80% of capacity", "#1b9e77"), ("80–100%", "#ff9f1c"), ("Over capacity", "#d62728")]:
         fig.add_trace(go.Scatter(x=[None], y=[None], mode="lines", line=dict(color=c, width=4), name=name))
 
@@ -151,19 +158,25 @@ if paths:
         "Min link capacity": [min(G[a][b]["cap"] for a, b in zip(p, p[1:])) for p, _ in paths],
     }), hide_index=True, use_container_width=True)
 
-if mode == "All-or-nothing assignment":
+if ASSIGN:
     if not aon_rows:
         st.info("No OD pairs with positive demand are selected.")
     else:
-        st.subheader("All-or-nothing assignment (shortest path, free-flow costs)")
-        tot = sum(r["Demand"] * r["Cost"] for r in aon_rows)
+        st.subheader("All-or-nothing assignment (shortest path, free-flow costs)" if not mode.startswith("Multipath")
+                     else f"Multipath assignment: {k} shortest routes, p(r) = (1/t_r) / Σ(1/t_x)")
+        if mode.startswith("Multipath"):
+            tot = sum(r["Flow"] * r["Cost"] for r in aon_rows)
+            dem = sum(r["Flow"] for r in aon_rows)
+        else:
+            tot = sum(r["Demand"] * r["Cost"] for r in aon_rows)
+            dem = sum(r["Demand"] for r in aon_rows)
         m1, m2, m3 = st.columns(3)
-        m1.metric("Total demand", f"{sum(r['Demand'] for r in aon_rows):g}")
+        m1.metric("Total demand", f"{dem:,.0f}")
         m2.metric("Total travel cost (veh·cost)", f"{tot:,.0f}")
         over = [(u, v) for (u, v), q in flows.items() if q > G[u][v]["cap"]]
         m3.metric("Links over capacity", len(over))
         st.dataframe(pd.DataFrame(aon_rows), hide_index=True, use_container_width=True)
-        ft = pd.DataFrame([dict(From=u, To=v, Flow=q, Capacity=G[u][v]["cap"],
+        ft = pd.DataFrame([dict(From=u, To=v, Flow=round(q, 1), Capacity=G[u][v]["cap"],
                                 **{"V/C": round(q / G[u][v]["cap"], 2)},
                                 Status="OVER" if q > G[u][v]["cap"] else "ok")
                            for (u, v), q in sorted(flows.items())])
