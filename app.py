@@ -35,6 +35,8 @@ with st.sidebar:
         k = st.slider("K", 2, 6, 3)
     show_cost = st.checkbox("Show link costs", True)
     show_cap = st.checkbox("Show link capacities", True)
+    show_flow = st.checkbox("Show assigned flows", True, disabled=not ASSIGN,
+                            help="Flow loaded on each link by the selected assignment (assignment modes only).")
 
 # ---------------- paths ----------------
 paths = []
@@ -77,6 +79,7 @@ for i, (p, _) in enumerate(paths):
 # ---------------- figure ----------------
 fig = go.Figure()
 anns, lx, ly, ltxt, lcol = [], [], [], [], []
+fx, fy, ftxt, fcol = [], [], [], []
 
 for e in EDGES:
     u, v = e["u"], e["v"]
@@ -98,8 +101,8 @@ for e in EDGES:
         vc = q / e["cap"]
         col = "#d62728" if vc > 1 else "#ff9f1c" if vc > 0.8 else "#1b9e77"
         w = 2 + min(vc, 2) * 2
-        lx.append(sx + (ex - sx) * 0.72 + nx_ * 13); ly.append(sy + (ey - sy) * 0.72 + ny_ * 13)
-        ltxt.append(f"<b>{q:.0f}</b>"); lcol.append(col)
+        fx.append(sx + (ex - sx) * 0.72 + nx_ * 13); fy.append(sy + (ey - sy) * 0.72 + ny_ * 13)
+        ftxt.append(f"<b>{q:.0f}</b>"); fcol.append(col)
     anns.append(dict(x=ex, y=ey, ax=sx, ay=sy, xref="x", yref="y", axref="x", ayref="y",
                      showarrow=True, arrowhead=2, arrowsize=1.1, arrowwidth=w,
                      arrowcolor=col, text=""))
@@ -112,6 +115,10 @@ for e in EDGES:
 
 if show_cost:
     fig.add_trace(go.Scatter(x=lx, y=ly, mode="text", text=ltxt, textfont=dict(size=11, color=lcol),
+                             hoverinfo="skip", showlegend=False))
+
+if ASSIGN and show_flow and fx:
+    fig.add_trace(go.Scatter(x=fx, y=fy, mode="text", text=ftxt, textfont=dict(size=12, color=fcol),
                              hoverinfo="skip", showlegend=False))
 
 if show_cap:
