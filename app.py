@@ -1,0 +1,119 @@
+import math
+import pandas as pd
+import plotly.graph_objects as go
+import streamlit as st
+
+import network as nw
+
+st.set_page_config(page_title="Traffic Assignment Network", layout="wide")
+st.title("Hypothetical network: shortest paths")
+
+G = nw.build_graph()
+EDGES = nw.directed_edges()
+PATH_COLORS = ["#d62728", "#ff7f0e", "#1f77b4", "#2ca02c", "#9467bd"]
+OFFSET, TRIM_NODE, TRIM_ZONE = 14, 22, 34
+
+# ---------------- sidebar ----------------
+with st.sidebar:
+    st.header("Controls")
+    mode = st.radio("Mode", ["Network only", "Shortest path", "K shortest paths"])
+    o = st.selectbox("Origin zone", nw.ZONES, index=0)
+    d = st.selectbox("Destination zone", nw.ZONES, index=2)
+    k = 3
+    if mode == "K shortest paths":
+        k = st.slider("K", 2, 6, 3)
+    show_cost = st.checkbox("Show link costs", True)
+    show_cap = st.checkbox("Show link capacities", True)
+
+# ---------------- paths ----------------
+paths = []
+if mode != "Network only":
+    if o == d:
+        st.warning("Origin and destination must differ.")
+    else:
+        paths = nw.k_shortest_paths(G, o, d, k) if mode == "K shortest paths" \
+            else [nw.shortest_path(G, o, d)]
+
+edge_rank = {}  # (u,v) -> best path index using it
+for i, (p, _) in enumerate(paths):
+    for a, b in zip(p, p[1:]):
+        edge_rank.setdefault((a, b), i)
+
+# ---------------- figure ----------------
+fig = go.Figure()
+anns, lx, ly, ltxt, lcol = [], [], [], [], []
+
+for e in EDGES:
+    u, v = e["u"], e["v"]
+    (x0, y0), (x1, y1) = nw.POS[u], nw.POS[v]
+    dx, dy = x1 - x0, y1 - y0
+    L = math.hypot(dx, dy)
+    ux, uy = dx / L, dy / L
+    nx_, ny_ = uy, -ux  # right-hand normal
+    off = OFFSET if e["two_way"] else 0
+    t0 = TRIM_ZONE if u in nw.ZONES else TRIM_NODE
+    t1 = TRIM_ZONE if v in nw.ZONES else TRIM_NODE
+    sx, sy = x0 + ux * t0 + nx_ * off, y0 + uy * t0 + ny_ * off
+    ex, ey = x1 - ux * t1 + nx_ * off, y1 - uy * t1 + ny_ * off
+    r = edge_rank.get((u, v))
+    col = PATH_COLORS[r % len(PATH_COLORS)] if r is not None else "#9aa0a6"
+    w = 3.5 if r is not None else 1.3
+    anns.append(dict(x=ex, y=ey, ax=sx, ay=sy, xref="x", yref="y", axref="x", ayref="y",
+                     showarrow=True, arrowhead=2, arrowsize=1.1, arrowwidth=w,
+                     arrowcolor=col, text=""))
+    if show_cost:
+        f = 0.3  # label position along the link
+        lx.append(sx + (ex - sx) * f + nx_ * 13)
+        ly.append(sy + (ey - sy) * f + ny_ * 13)
+        ltxt.append(str(e["cost"]))
+        lcol.append(col if r is not None else "#444")
+
+if show_cost:
+    fig.add_trace(go.Scatter(x=lx, y=ly, mode="text", text=ltxt, textfont=dict(size=11, color=lcol),
+                             hoverinfo="skip", showlegend=False))
+
+if show_cap:
+    cx, cy, ct = [], [], []
+    for u, v, c1, c2, cap in nw.LINKS:
+        (x0, y0), (x1, y1) = nw.POS[u], nw.POS[v]
+        cx.append((x0 + x1) / 2); cy.append((y0 + y1) / 2); ct.append(f"cap {cap}")
+    fig.add_trace(go.Scatter(x=cx, y=cy, mode="text", text=ct, textfont=dict(size=10, color="#0b6b3a"),
+                             hoverinfo="skip", showlegend=False))
+
+# nodes
+zx = [nw.POS[z][0] for z in nw.ZONES]; zy = [nw.POS[z][1] for z in nw.ZONES]
+fig.add_trace(go.Scatter(x=zx, y=zy, mode="markers+text", text=[str(z) for z in nw.ZONES],
+                         marker=dict(size=30, color="white", line=dict(color="#222", width=2)),
+                         textfont=dict(size=13), name="Zone (centroid)", hoverinfo="skip"))
+inner = [n for n in nw.POS if n not in nw.ZONES]
+fig.add_trace(go.Scatter(x=[nw.POS[n][0] for n in inner], y=[nw.POS[n][1] for n in inner],
+                         mode="markers+text", text=[str(n) for n in inner],
+                         textposition="top right", textfont=dict(size=12),
+                         marker=dict(size=9, color="#222"), name="Intersection", hoverinfo="skip"))
+
+for i, (p, c) in enumerate(paths):
+    fig.add_trace(go.Scatter(x=[None], y=[None], mode="lines",
+                             line=dict(color=PATH_COLORS[i % len(PATH_COLORS)], width=4),
+                             name=f"Path {i+1} (cost {c})"))
+
+fig.update_layout(annotations=anns, height=820, margin=dict(l=10, r=10, t=10, b=10),
+                  plot_bgcolor="white", legend=dict(orientation="h", y=1.02),
+                  xaxis=dict(visible=False, range=[150, 1000]),
+                  yaxis=dict(visible=False, range=[480, 1480], scaleanchor="x", scaleratio=1))
+st.plotly_chart(fig, use_container_width=True)
+
+# ---------------- results ----------------
+if paths:
+    st.subheader(f"{'Shortest path' if len(paths) == 1 else f'{len(paths)} shortest paths'}: zone {o} → zone {d}")
+    st.dataframe(pd.DataFrame({
+        "Rank": range(1, len(paths) + 1),
+        "Path": [" → ".join(map(str, p)) for p, _ in paths],
+        "Travel cost": [c for _, c in paths],
+        "Min link capacity": [min(G[a][b]["cap"] for a, b in zip(p, p[1:])) for p, _ in paths],
+    }), hide_index=True, use_container_width=True)
+
+with st.expander("Link table (costs and capacities)"):
+    st.dataframe(pd.DataFrame(EDGES).rename(columns={"u": "From", "v": "To", "cost": "Cost", "cap": "Capacity"})
+                 [["From", "To", "Cost", "Capacity"]], hide_index=True)
+st.caption("Cost labels sit beside each directed link; green labels are link capacities (applied to both directions). "
+           "Link 11→8 is one-way. Other zones are not allowed as through-nodes.")
